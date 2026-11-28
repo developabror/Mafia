@@ -95,7 +95,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
 .summary .k{font-weight:700;white-space:nowrap}
 .k.red{color:#ff8a8e}.k.gold{color:#ffd27a}.k.green{color:#6ee7b0}.k.blue{color:#a9c8ff}
 .spacer{flex:1}
-.dock{position:-webkit-sticky;position:sticky;bottom:0;margin-left:-18px;margin-right:-18px;padding:18px 18px 4px;background:linear-gradient(180deg,rgba(11,10,15,0) 0,rgba(11,10,15,.97) 16px,rgba(11,10,15,.97) 100%)}
+.dock{position:-webkit-sticky;position:sticky;bottom:0;margin-left:-18px;margin-right:-18px;padding:18px 18px 4px;background:linear-gradient(180deg,rgba(11,10,15,0) 0,#0b0a0f 14px,#0b0a0f 100%)}
 .setup{text-align:center;color:var(--muted);font-size:13px;margin-bottom:10px}
 .dealinfo{text-align:center;color:var(--muted);font-size:13px;margin-top:10px}
 
@@ -171,6 +171,14 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
 .join .url{font-size:17px}
 .panel p{margin:4px 0 0}
 #net{line-height:1.35}
+/* mafia stepper */
+.stepper-row{display:flex;align-items:center;justify-content:center;margin-bottom:8px}
+.stepper-row .k{font-weight:700;color:#ff8a8e;margin-right:14px;font-size:16px}
+.stepper{display:flex;align-items:center;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+.stepper button{width:48px;height:44px;font-size:24px;line-height:44px;text-align:center;color:var(--text)}
+.stepper button:active{background:var(--panel2)}
+.stepper button:disabled{color:var(--dim);background:none}
+.stepper .num{min-width:44px;text-align:center;font-weight:800;font-size:20px;line-height:44px;border-left:1px solid var(--line);border-right:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -190,11 +198,12 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   'use strict';
 
   /* ================= GAME SETUP — change the counts here ================= */
-  var ROLE_SETUP = [['mafia', 2], ['sheriff', 1], ['doctor', 1]]; // everyone else is a Villager
+  var DEFAULT_MAFIA = 2, MIN_MAFIA = 1, MAX_MAFIA = 6;   // controller can change Mafia with − / +
+  var OTHER_ROLES = [['sheriff', 1], ['doctor', 1]];     // everyone else is a Villager
 
   var ROLES = {
     mafia:    { title: 'Mafia',    icon: '🔪', team: 'Mafia team', tone: 'red',
-                text: 'Each night, wake up with your partner and choose one player to eliminate. By day, act innocent.' },
+                text: 'Each night, the Mafia wake up together and choose one player to eliminate. By day, act innocent.' },
     sheriff:  { title: 'Sheriff',  icon: '⭐', team: 'Town', tone: 'gold',
                 text: 'Each night, point at one player. The controller will tell you if they are Mafia.' },
     doctor:   { title: 'Doctor',   icon: '💊', team: 'Town', tone: 'green',
@@ -210,8 +219,10 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   var PEER_OPTIONS = { debug: 0 };    // leave as is to use the free PeerJS cloud
   var SLOTS = 10;                     // how many rooms can exist at the same time
 
-  var SPECIALS = ROLE_SETUP.reduce(function (n, r) { return n + r[1]; }, 0);
-  var MIN_PLAYERS = SPECIALS + 1;
+  function mafiaCount(g) { var m = g && g.mafia; return typeof m === 'number' ? m : DEFAULT_MAFIA; }
+  function roleSetup(g) { return [['mafia', mafiaCount(g)]].concat(OTHER_ROLES); }
+  function specials(g) { return roleSetup(g).reduce(function (n, r) { return n + r[1]; }, 0); }
+  function minPlayers(g) { return specials(g) + 1; }              // at least one Villager
 
   /* ================= storage (safe in private mode) ================= */
   var store = {
@@ -231,9 +242,9 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     return arr;
   }
   function randStr(n) { var c = 'abcdefghijklmnopqrstuvwxyz0123456789', s = ''; for (var i = 0; i < n; i++) s += c[randInt(c.length)]; return s; }
-  function buildDeck(n) {
+  function buildDeck(n, setup) {
     var deck = [];
-    ROLE_SETUP.forEach(function (r) { for (var i = 0; i < r[1]; i++) deck.push(r[0]); });
+    setup.forEach(function (r) { for (var i = 0; i < r[1]; i++) deck.push(r[0]); });
     while (deck.length < n) deck.push('villager');
     return shuffle(deck);
   }
@@ -305,7 +316,9 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   var H = freshH();
 
   function hostStart() {
-    S.game = { id: randStr(10), slot: 1, name: S.name + '\'s room', host: S.name, players: [], round: 0 };
+    var m = store.get('mafia');
+    S.game = { id: randStr(10), slot: 1, name: S.name + '\'s room', host: S.name, players: [], round: 0,
+               mafia: typeof m === 'number' ? m : DEFAULT_MAFIA };
     S.mode = 'host'; S.room = null; saveAll();
     go('host'); hostOpen(true);
   }
@@ -638,16 +651,24 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
       '<section class="panel"><p class="muted">Open this page in Safari (iPhone) or Chrome (Android).</p></section></main>';
   }
 
-  function setupLine(count) {
-    var parts = ROLE_SETUP.map(function (r) { return r[1] + ' ' + ROLES[r[0]].title; });
-    parts.push(plural(Math.max(0, count - SPECIALS), 'Villager'));
+  function setupLine(g) {
+    var parts = OTHER_ROLES.map(function (r) { return r[1] + ' ' + ROLES[r[0]].title; });
+    parts.push(plural(Math.max(0, g.players.length - specials(g)), 'Villager'));
     return parts.join(' · ');
   }
 
+  function mafiaStepper(g) {
+    var m = mafiaCount(g);
+    return '<div class="stepper-row"><span class="k red">🔪 Mafia</span><div class="stepper">' +
+      '<button data-act="mafia-minus" aria-label="Fewer Mafia"' + (m <= MIN_MAFIA ? ' disabled' : '') + '>−</button>' +
+      '<span class="num">' + m + '</span>' +
+      '<button data-act="mafia-plus" aria-label="More Mafia"' + (m >= MAX_MAFIA ? ' disabled' : '') + '>+</button></div></div>';
+  }
+
   function hostSummary(players) {
-    return '<div class="summary">' + ROLE_SETUP.map(function (r) {
-      var role = ROLES[r[0]];
-      var names = players.filter(function (p) { return p.role === r[0]; }).map(function (p) { return esc(p.name); });
+    return '<div class="summary">' + ['mafia', 'sheriff', 'doctor'].map(function (key) {
+      var role = ROLES[key];
+      var names = players.filter(function (p) { return p.role === key; }).map(function (p) { return esc(p.name); });
       return '<span class="k ' + role.tone + '">' + role.icon + ' ' + role.title + '</span><span>' + (names.join(', ') || '—') + '</span>';
     }).join('') + '</div>';
   }
@@ -679,10 +700,10 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     }
     if (!H.peer && !g.players.length) return viewLoading(H.status === 'restoring' ? 'Restoring your room…' : 'Creating your room…');
 
-    var players = g.players, count = players.length, dealt = g.round > 0, canDeal = count >= MIN_PLAYERS;
+    var players = g.players, count = players.length, dealt = g.round > 0, need = minPlayers(g), canDeal = count >= need;
     var withRole = players.filter(function (p) { return p.role; });
     var seenCount = withRole.filter(function (p) { return p.viewed; }).length;
-    var btn = canDeal ? (dealt ? 'Re-generate roles' : 'Generate roles') : 'Need ' + plural(MIN_PLAYERS - count, 'more player');
+    var btn = canDeal ? (dealt ? 'Re-generate roles' : 'Generate roles') : 'Need ' + plural(need - count, 'more player');
     var link = pageLink();
 
     return '<main class="screen">' +
@@ -700,7 +721,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
                : '<div class="empty">Waiting for players to join…</div>') +
       '</section>' +
       '<div class="spacer"></div>' +
-      '<footer class="dock"><div class="setup">' + setupLine(count) + '</div>' +
+      '<footer class="dock">' + mafiaStepper(g) + '<div class="setup">' + setupLine(g) + '</div>' +
         '<button class="primary" data-act="deal"' + (canDeal ? '' : ' disabled') + '>' + btn + '</button>' +
         (dealt ? '<div class="dealinfo">Deal #' + g.round + ' · ' + seenCount + '/' + withRole.length + ' players have seen their role</div>' : '') +
       '</footer>' +
@@ -863,6 +884,14 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     return true;
   }
 
+  function changeMafia(delta) {
+    var g = S.game; if (!g) return;
+    var m = Math.min(MAX_MAFIA, Math.max(MIN_MAFIA, mafiaCount(g) + delta));
+    if (m === mafiaCount(g)) return;
+    g.mafia = m; store.set('mafia', m); saveAll(); render();
+    if (g.round > 0) toast('Applies to the next deal');
+  }
+
   var ACTIONS = {
     'be-host': function () { if (takeName()) hostStart(); },
     'be-player': function () {
@@ -872,9 +901,9 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     join: function (el) { joinRoom(Number(el.getAttribute('data-slot'))); },
     deal: function () {
       var g = S.game;
-      if (!g || g.players.length < MIN_PLAYERS) return;
+      if (!g || g.players.length < minPlayers(g)) return;
       if (g.round > 0 && !confirm('Deal new roles to everyone?')) return;
-      var deck = buildDeck(g.players.length);
+      var deck = buildDeck(g.players.length, roleSetup(g));
       g.players.forEach(function (p, i) { p.role = deck[i]; p.viewed = false; });
       g.round += 1;
       hostChanged();
@@ -896,6 +925,8 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
       S.game = null; S.mode = null; saveAll(); go('home');
     },
     'new-room': function () { hostStop(); hostStart(); },
+    'mafia-minus': function () { changeMafia(-1); },
+    'mafia-plus': function () { changeMafia(1); },
     'toggle-hide': function () { S.hideRoles = !S.hideRoles; store.set('hideRoles', S.hideRoles); render(); },
     reveal: function (el) {
       S.revealed = !S.revealed;

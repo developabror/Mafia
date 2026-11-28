@@ -164,17 +164,11 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
 @media (prefers-reduced-motion:reduce){*{transition-duration:.01s!important;animation-duration:.01s!important}}
 @media (min-width:700px){.screen{padding-top:40px}}
 
-/* room code + manual join */
-.code{font:800 46px/1.1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.18em;margin:6px 0 6px;color:#fff}
+/* how-to-join panel */
 .vis{display:flex;align-items:center;font-size:13px;color:var(--muted);margin-top:12px}
 .vis .dot{margin-right:8px}
 .keepon{font-size:13px;color:var(--dim);margin-top:6px}
-.codebox{display:flex;margin-top:12px}
-.codebox input{flex:1;min-width:0;width:100%;font:700 22px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;padding:13px 16px;border-radius:14px;border:1px solid var(--line);background:var(--panel2);color:var(--text);outline:none;-webkit-appearance:none;appearance:none}
-.codebox input:focus{border-color:rgba(229,72,77,.7);box-shadow:0 0 0 4px rgba(229,72,77,.15)}
-.codebox input::placeholder{color:var(--dim);letter-spacing:.12em}
-.codebox button{flex:none;margin-left:10px;padding:0 22px;border-radius:14px;background:var(--red);color:#fff;font-weight:700;font-size:16px}
-.codebox button:active{background:var(--red2)}
+.join .url{font-size:17px}
 .panel p{margin:4px 0 0}
 #net{line-height:1.35}
 </style>
@@ -212,19 +206,17 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   /* ================= CONNECTION SETTINGS ================= */
   // Phones find each other through the free public PeerJS service (needs internet on the Wi-Fi).
   // After that, all game messages go directly phone-to-phone.
-  var APP_ID = 'mafiadealer7';        // namespace for room ids
+  var APP_ID = 'mafiadealer8';        // namespace for room ids
   var PEER_OPTIONS = { debug: 0 };    // leave as is to use the free PeerJS cloud
-  var NET_KEY_OVERRIDE = null;        // leave null (Wi-Fi is detected automatically)
-  var BEACON_SLOTS = 6;               // max rooms listed per Wi-Fi
+  var SLOTS = 10;                     // how many rooms can exist at the same time
 
   var SPECIALS = ROLE_SETUP.reduce(function (n, r) { return n + r[1]; }, 0);
   var MIN_PLAYERS = SPECIALS + 1;
-  var CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
   /* ================= storage (safe in private mode) ================= */
   var store = {
-    get: function (k) { try { return JSON.parse(localStorage.getItem('mafia.' + k)); } catch (e) { return null; } },
-    set: function (k, v) { try { localStorage.setItem('mafia.' + k, JSON.stringify(v)); } catch (e) {} }
+    get: function (k) { try { return JSON.parse(localStorage.getItem('mafia2.' + k)); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem('mafia2.' + k, JSON.stringify(v)); } catch (e) {} }
   };
 
   /* ================= randomness ================= */
@@ -238,8 +230,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     for (var i = arr.length - 1; i > 0; i--) { var j = randInt(i + 1), t = arr[i]; arr[i] = arr[j]; arr[j] = t; }
     return arr;
   }
-  function randStr(n, chars) { var s = ''; for (var i = 0; i < n; i++) s += chars[randInt(chars.length)]; return s; }
-  function newCode() { return randStr(4, CODE_CHARS); }
+  function randStr(n) { var c = 'abcdefghijklmnopqrstuvwxyz0123456789', s = ''; for (var i = 0; i < n; i++) s += c[randInt(c.length)]; return s; }
   function buildDeck(n) {
     var deck = [];
     ROLE_SETUP.forEach(function (r) { for (var i = 0; i < r[1]; i++) deck.push(r[0]); });
@@ -251,13 +242,15 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   var S = {
     screen: 'boot',
     name: store.get('name') || '',
-    pid: store.get('pid') || randStr(20, 'abcdefghijklmnopqrstuvwxyz0123456789'),
+    pid: store.get('pid') || randStr(20),
     mode: store.get('mode'),          // 'host' | 'player' | null
-    room: store.get('room'),          // player: joined room code
+    room: store.get('room'),          // player: { slot, id, name } of the joined room
     game: store.get('game'),          // host: the whole game
     hideRoles: !!store.get('hideRoles'),
-    data: null, revealed: false, round: 0, busy: false
+    data: null, revealed: false, round: 0
   };
+  if (S.game && typeof S.game.slot !== 'number') S.game = null;
+  if (S.room && typeof S.room.slot !== 'number') S.room = null;
   store.set('pid', S.pid);
 
   function saveAll() {
@@ -273,7 +266,6 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   }
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
   function cleanName(v) { return String(v || '').replace(/\s+/g, ' ').trim().slice(0, 20); }
-  function normCode(v) { return String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); }
 
   var toastTimer;
   function toast(msg) {
@@ -285,54 +277,10 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   function vibrate() { try { if (navigator.vibrate) navigator.vibrate([70, 50, 70]); } catch (e) {} }
   function send(conn, msg) { try { if (conn && conn.open) conn.send(msg); } catch (e) {} }
 
-  /* ================= network: Wi-Fi detection + peers ================= */
-  function hashStr(str) {
-    var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-    for (var i = 0; i < str.length; i++) {
-      var ch = str.charCodeAt(i);
-      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
-  }
-  function ipv6Prefix(ip) {
-    var parts = ip.split('::'), head = parts[0] ? parts[0].split(':') : [], tail = parts[1] ? parts[1].split(':') : [];
-    if (parts.length === 2) while (head.length + tail.length < 8) head.push('0');
-    return head.concat(tail).slice(0, 4).map(function (h) { return parseInt(h, 16).toString(16); }).join(':');
-  }
-  // Phones on the same Wi-Fi share one public address. We learn it with a STUN request and
-  // turn it into a short key, so rooms are only listed to people on the same network.
-  function detectNetworkKey() {
-    if (NET_KEY_OVERRIDE) return Promise.resolve(NET_KEY_OVERRIDE);
-    return new Promise(function (resolve) {
-      var RTC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
-      var v4 = null, v6 = null, done = false, pc;
-      function finish() {
-        if (done) return; done = true;
-        try { if (pc) pc.close(); } catch (e) {}
-        var ip = v4 || v6;
-        resolve(ip ? hashStr(APP_ID + '|' + ip).slice(0, 10) : null);
-      }
-      try {
-        pc = new RTC({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] });
-        pc.createDataChannel('probe');
-        pc.onicecandidate = function (e) {
-          if (!e.candidate) return finish();
-          var m = / ([0-9a-fA-F.:]+) \d+ typ srflx/.exec(e.candidate.candidate || '');
-          if (!m) return;
-          if (m[1].indexOf(':') < 0) { v4 = m[1]; finish(); } else if (!v6) v6 = ipv6Prefix(m[1]);
-        };
-        pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).catch(finish);
-      } catch (e) { finish(); return; }
-      setTimeout(finish, 5000);
-    });
-  }
-  var Net = { key: undefined };       // undefined = detecting, null = not available
-  var netKey;
-
-  function roomPeerId(code) { return APP_ID + '-room-' + code.toLowerCase(); }
-  function beaconPeerId(key, slot) { return APP_ID + '-net-' + key + '-' + slot; }
+  /* ================= peers ================= */
+  // Every room lives at one of a few fixed ids (room-1 … room-10), so players can
+  // check them all and list the rooms without typing anything.
+  function roomPeerId(slot) { return APP_ID + '-room-' + slot; }
 
   var livePeers = [];
   function makePeer(id) {
@@ -351,30 +299,38 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   }
 
   /* ================= CONTROLLER (host) ================= */
-  var H = { peer: null, beacon: null, conns: {}, seen: {}, watchers: [], status: 'idle', error: '', retry: 0, timer: 0, beaconTimer: 0, wake: null, snap: '' };
+  function freshH() {
+    return { peer: null, conns: {}, all: [], seen: {}, status: 'idle', error: '', retry: 0, timer: 0, wake: null, snap: '' };
+  }
+  var H = freshH();
 
   function hostStart() {
-    S.game = { code: newCode(), name: S.name + '\'s room', host: S.name, players: [], round: 0 };
+    S.game = { id: randStr(10), slot: 1, name: S.name + '\'s room', host: S.name, players: [], round: 0 };
     S.mode = 'host'; S.room = null; saveAll();
     go('host'); hostOpen(true);
   }
 
+  // fresh: find the first free slot.  restore (after a reload): wait for our own slot to free up.
   function hostOpen(fresh) {
     clearTimeout(H.timer);
-    if (S.mode !== 'host' || !S.game || H.peer) return;
-    if (H.status !== 'restoring') H.status = 'connecting';
+    var g = S.game;
+    if (S.mode !== 'host' || !g || H.peer) return;
+    if (H.status !== 'restoring' && H.status !== 'full') H.status = 'connecting';
     render();
-    var code = S.game.code;
-    makePeer(roomPeerId(code)).then(function (p) {
-      if (S.mode !== 'host' || !S.game || S.game.code !== code || H.peer) { p.destroy(); return; }
+    var slot = g.slot;
+    makePeer(roomPeerId(slot)).then(function (p) {
+      if (S.mode !== 'host' || S.game !== g || g.slot !== slot || H.peer) { p.destroy(); return; }
       H.peer = p; H.status = 'ready'; H.retry = 0;
       p.on('connection', hostAccept);
-      saveAll(); render(); beaconStart(); requestWake();
+      saveAll(); render(); requestWake();
     }, function (err) {
-      if (S.mode !== 'host' || !S.game) return;
+      if (S.mode !== 'host' || S.game !== g) return;
       if (err.type === 'unavailable-id') {
-        if (fresh) { S.game.code = newCode(); saveAll(); hostOpen(true); return; }
-        // our previous session still holds the id for a short while after a reload
+        if (fresh) {
+          if (slot < SLOTS) { g.slot = slot + 1; saveAll(); hostOpen(true); return; }
+          H.status = 'full'; render();
+          H.timer = setTimeout(function () { g.slot = 1; hostOpen(true); }, 5000); return;
+        }
         if (++H.retry <= 30) { H.status = 'restoring'; render(); H.timer = setTimeout(function () { hostOpen(false); }, 3000); return; }
         H.status = 'taken'; render(); return;
       }
@@ -384,19 +340,29 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   }
 
   function hostStop() {
-    clearTimeout(H.timer); clearTimeout(H.beaconTimer);
-    [H.peer, H.beacon].forEach(function (p) { try { if (p) p.destroy(); } catch (e) {} });
+    clearTimeout(H.timer);
+    try { if (H.peer) H.peer.destroy(); } catch (e) {}
     try { if (H.wake) H.wake.release(); } catch (e) {}
-    H = { peer: null, beacon: null, conns: {}, seen: {}, watchers: [], status: 'idle', error: '', retry: 0, timer: 0, beaconTimer: 0, wake: null, snap: '' };
+    H = freshH();
   }
 
   function hostAccept(conn) {
+    conn.on('open', function () {
+      if (S.mode !== 'host' || !S.game) { try { conn.close(); } catch (e) {} return; }   // room just closed
+      H.all.push(conn);
+      if (H.all.length > 80) {                       // too many idle viewers: drop the oldest
+        var idle = H.all.filter(function (c) { return !c._pid; })[0];
+        if (idle) { H.all = H.all.filter(function (c) { return c !== idle; }); try { idle.close(); } catch (e) {} }
+      }
+      send(conn, roomInfo());
+    });
     conn.on('data', function (m) { hostMessage(conn, m); });
     conn.on('close', function () { hostDrop(conn); });
     conn.on('error', function () { hostDrop(conn); });
   }
 
   function hostDrop(conn) {
+    H.all = H.all.filter(function (c) { return c !== conn; });
     if (conn._pid && H.conns[conn._pid] === conn) { delete H.conns[conn._pid]; hostChanged(); }
   }
 
@@ -411,6 +377,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     if (!g || !m || typeof m !== 'object') return;
     if (conn._pid) H.seen[conn._pid] = Date.now();
     if (m.t === 'join') {
+      if (m.room !== g.id) return send(conn, { t: 'error', code: 'gone', msg: 'That room has ended.' });
       var name = cleanName(m.name), pid = String(m.pid || '').slice(0, 40);
       if (!name || !pid) return send(conn, { t: 'error', msg: 'Bad request.' });
       var dupe = g.players.filter(function (p) { return p.pid !== pid && p.name.toLowerCase() === name.toLowerCase(); })[0];
@@ -448,6 +415,12 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
 
   function hostChanged() { saveAll(); hostBroadcast(); render(); }
 
+  function roomInfo() {
+    var g = S.game;
+    if (!g) return { t: 'info', id: null, name: '', count: 0, round: 0 };
+    return { t: 'info', id: g.id, name: g.name, count: g.players.length, round: g.round };
+  }
+
   function hostBroadcast() {
     var g = S.game; if (!g) return;
     var list = g.players.map(function (p) { return { name: p.name, online: isOnline(p) }; });
@@ -455,47 +428,13 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     g.players.forEach(function (p) {
       var c = H.conns[p.pid]; if (!c) return;
       send(c, {
-        t: 'state', room: { code: g.code, name: g.name, round: g.round }, players: list,
+        t: 'state', room: { id: g.id, name: g.name, round: g.round }, players: list,
         me: { name: p.name, role: p.role, viewed: p.viewed },
         mates: p.role === 'mafia' ? g.players.filter(function (q) { return q !== p && q.role === 'mafia'; }).map(function (q) { return q.name; }) : []
       });
     });
-    var info = beaconInfo();
-    H.watchers.forEach(function (c) { send(c, info); });
-  }
-
-  function beaconInfo() {
-    var g = S.game;
-    return { t: 'info', code: g.code, name: g.name, count: g.players.length, round: g.round };
-  }
-
-  // Registers this room under a predictable id for this Wi-Fi so players can list it.
-  function beaconStart() {
-    netKey.then(function (key) {
-      if (!key || S.mode !== 'host' || !S.game || H.beacon) return;
-      var slot = 1;
-      (function attempt() {
-        if (S.mode !== 'host' || !S.game || H.beacon || !H.peer) return;
-        makePeer(beaconPeerId(key, slot)).then(function (p) {
-          if (S.mode !== 'host' || !S.game || H.beacon) { p.destroy(); return; }
-          H.beacon = p; render();
-          p.on('connection', function (c) {
-            var drop = function () { H.watchers = H.watchers.filter(function (x) { return x !== c; }); };
-            c.on('open', function () {
-              H.watchers.push(c);
-              if (H.watchers.length > 40) { try { H.watchers.shift().close(); } catch (e) {} }
-              send(c, beaconInfo());
-            });
-            c.on('close', drop); c.on('error', drop);
-          });
-        }, function (err) {
-          if (err.type === 'unavailable-id') {
-            slot = slot < BEACON_SLOTS ? slot + 1 : 1;
-            H.beaconTimer = setTimeout(attempt, slot === 1 ? 10000 : 0);
-          } else H.beaconTimer = setTimeout(attempt, 5000);
-        });
-      })();
-    });
+    var info = roomInfo();
+    H.all.forEach(function (c) { if (!c._pid) send(c, info); });   // people browsing the room list
   }
 
   function requestWake() {
@@ -509,7 +448,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   }
 
   /* ================= PLAYER ================= */
-  var P = { peer: null, ready: null, status: 'idle', error: '', beacons: {}, scanned: false, scanTimer: 0, room: null, timer: 0, lastPong: 0 };
+  var P = { peer: null, ready: null, status: 'idle', error: '', found: {}, scanned: false, scanTimer: 0, room: null, handoff: null, timer: 0, lastPong: 0 };
   var pending = {};
 
   function playerPeer() {
@@ -561,71 +500,73 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     });
   }
 
-  /* --- room discovery on this Wi-Fi --- */
+  /* --- live room list: check every room slot, keep the ones that answer --- */
   function scanStart() { scanStop(); P.scanned = false; scanTick(); }
   function scanStop() {
     clearTimeout(P.scanTimer);
-    Object.keys(P.beacons).forEach(function (k) { var b = P.beacons[k]; try { if (b.conn) b.conn.close(); } catch (e) {} });
-    P.beacons = {};
+    Object.keys(P.found).forEach(function (k) { var f = P.found[k]; try { if (f.conn) f.conn.close(); } catch (e) {} });
+    P.found = {};
   }
   function scanTick() {
     clearTimeout(P.scanTimer);
     if (S.screen !== 'rooms') return;
-    netKey.then(function (key) {
-      if (S.screen !== 'rooms') return;
-      if (!key) { P.scanned = true; render(); return; }
-      var jobs = [];
-      for (var s = 1; s <= BEACON_SLOTS; s++) (function (slot) {
-        if (P.beacons[slot]) return;                       // already connecting / connected
-        var mark = P.beacons[slot] = { connecting: true };
-        jobs.push(connectTo(beaconPeerId(key, slot), 9000).then(function (conn) {
-          if (S.screen !== 'rooms' || P.beacons[slot] !== mark) { try { conn.close(); } catch (e) {} return; }
-          var b = P.beacons[slot] = { conn: conn, info: null };
-          conn.on('data', function (m) { if (m && m.t === 'info' && P.beacons[slot] === b) { b.info = m; render(); } });
-          var drop = function () { if (P.beacons[slot] === b) { delete P.beacons[slot]; render(); } };
-          conn.on('close', drop); conn.on('error', drop);
-        }, function () { if (P.beacons[slot] === mark) delete P.beacons[slot]; }));
-      })(s);
-      Promise.all(jobs).then(function () { P.scanned = true; render(); });
-    });
-    P.scanTimer = setTimeout(scanTick, 7000);
+    var jobs = [];
+    for (var s = 1; s <= SLOTS; s++) (function (slot) {
+      if (P.found[slot]) return;                         // already connecting / connected
+      var mark = P.found[slot] = { connecting: true };
+      jobs.push(connectTo(roomPeerId(slot), 9000).then(function (conn) {
+        if (S.screen !== 'rooms' || P.found[slot] !== mark) { try { conn.close(); } catch (e) {} return; }
+        var f = P.found[slot] = { conn: conn, info: null };
+        conn.on('data', function (m) { if (m && m.t === 'info' && P.found[slot] === f) { f.info = m; render(); } });
+        var drop = function () { if (P.found[slot] === f) { delete P.found[slot]; render(); } };
+        conn.on('close', drop); conn.on('error', drop);
+      }, function () { if (P.found[slot] === mark) delete P.found[slot]; }));
+    })(s);
+    Promise.all(jobs).then(function () { P.scanned = true; render(); });
+    P.scanTimer = setTimeout(scanTick, 5000);
   }
   function roomList() {
     var seen = {}, out = [];
-    Object.keys(P.beacons).sort().forEach(function (k) {
-      var i = P.beacons[k].info;
-      if (i && !seen[i.code]) { seen[i.code] = 1; out.push(i); }
-    });
+    for (var s = 1; s <= SLOTS; s++) {
+      var f = P.found[s], i = f && f.info;
+      if (i && i.id && !seen[i.id]) { seen[i.id] = 1; out.push({ slot: s, info: i }); }
+    }
     return out;
   }
 
   /* --- being in a room --- */
-  function joinRoom(code) {
-    code = normCode(code);
-    if (code.length !== 4) { toast('Room codes have 4 characters'); return; }
-    S.room = code; store.set('lastState', null); saveAll();
+  function joinRoom(slot) {
+    var f = P.found[slot];
+    if (!f || !f.info) return;
+    S.room = { slot: slot, id: f.info.id, name: f.info.name };
+    store.set('lastState', null); saveAll();
+    delete P.found[slot];
+    P.handoff = f.conn;                                  // reuse the open connection
     go('table');
+  }
+
+  function adoptRoom(conn) {
+    P.room = conn; P.lastPong = Date.now();
+    conn.on('data', function (m) { if (P.room === conn) playerMessage(m); });
+    var drop = function () { if (P.room === conn) { P.room = null; P.status = 'lost'; render(); roomRetry(); } };
+    conn.on('close', drop); conn.on('error', drop);
+    send(conn, { t: 'join', room: S.room.id, pid: S.pid, name: S.name });
   }
 
   function roomConnect() {
     clearTimeout(P.timer);
     if (S.screen !== 'table' || !S.room || P.room) return;
-    var code = S.room;
+    var hand = P.handoff; P.handoff = null;
     if (P.status !== 'lost' && P.status !== 'nohost') P.status = 'connecting';
+    if (hand && hand.open) { adoptRoom(hand); render(); return; }
+    var room = S.room;
     render();
-    connectTo(roomPeerId(code), 12000).then(function (conn) {
-      if (S.screen !== 'table' || S.room !== code || P.room) { try { conn.close(); } catch (e) {} return; }
-      P.room = conn; P.lastPong = Date.now();
-      conn.on('data', function (m) { if (P.room === conn) playerMessage(m); });
-      var drop = function () { if (P.room === conn) { P.room = null; P.status = 'lost'; render(); roomRetry(); } };
-      conn.on('close', drop); conn.on('error', drop);
-      send(conn, { t: 'join', pid: S.pid, name: S.name });
+    connectTo(roomPeerId(room.slot), 12000).then(function (conn) {
+      if (S.screen !== 'table' || S.room !== room || P.room) { try { conn.close(); } catch (e) {} return; }
+      adoptRoom(conn);
     }, function (err) {
-      if (S.screen !== 'table' || S.room !== code) return;
-      if (err.type === 'unavailable' && !S.data) {
-        toast('No room with code ' + code + ' found');
-        S.room = null; saveAll(); go('rooms'); return;
-      }
+      if (S.screen !== 'table' || S.room !== room) return;
+      if (err.type === 'unavailable' && !S.data) { roomEnded('That room is no longer available.'); return; }
       P.status = err.type === 'unavailable' ? 'nohost' : 'lost';
       render(); roomRetry();
     });
@@ -635,12 +576,20 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     clearTimeout(P.timer);
     var c = P.room; P.room = null; P.status = 'idle';
     try { if (c) c.close(); } catch (e) {}
+    try { if (P.handoff) P.handoff.close(); } catch (e) {}
+    P.handoff = null;
+  }
+  function roomEnded(msg) {
+    roomDisconnect(); S.room = null; S.data = null; saveAll();
+    toast(msg); go('rooms');
   }
 
   function playerMessage(m) {
     if (!m || typeof m !== 'object') return;
     P.lastPong = Date.now();
-    if (m.t === 'state') {
+    if (m.t === 'info') {
+      if (S.room && m.id !== S.room.id) roomEnded('The controller closed the room.');   // slot now holds another room
+    } else if (m.t === 'state') {
       P.status = 'ok';
       if (m.room.round !== S.round) {
         if (S.data && m.me.role) { vibrate(); toast('New role dealt!'); }
@@ -648,15 +597,16 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
       }
       S.data = m; store.set('lastState', m); render();
     } else if (m.t === 'error') {
+      if (m.code === 'gone') return roomEnded('The controller closed the room.');
       toast(m.msg || 'Something went wrong');
       if (m.code === 'name_taken' || m.code === 'full') {
         roomDisconnect(); S.room = null; S.data = null; saveAll();
         go(m.code === 'name_taken' ? 'home' : 'rooms');
       }
-    } else if (m.t === 'kicked' || m.t === 'closed') {
-      roomDisconnect(); S.room = null; S.data = null; saveAll();
-      toast(m.t === 'kicked' ? 'You were removed from the room.' : 'The controller closed the room.');
-      go('rooms');
+    } else if (m.t === 'kicked') {
+      roomEnded('You were removed from the room.');
+    } else if (m.t === 'closed') {
+      roomEnded('The controller closed the room.');
     }
   }
 
@@ -673,7 +623,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
         '<button class="choice host" data-act="be-host"><span class="choice-icon">🎩</span><span>' +
           '<span class="choice-title">I\'m the controller</span><span class="choice-sub">Create a room and deal the roles</span></span></button>' +
         '<button class="choice" data-act="be-player"><span class="choice-icon">🃏</span><span>' +
-          '<span class="choice-title">I\'m a player</span><span class="choice-sub">Join a room and get your secret role</span></span></button>' +
+          '<span class="choice-title">I\'m a player</span><span class="choice-sub">Pick a room and get your secret role</span></span></button>' +
       '</div>' +
       '<p class="foot">Everyone must be on the same Wi-Fi.</p>' +
     '</main>';
@@ -715,6 +665,10 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
       '<button class="kick" data-act="kick" data-pid="' + esc(p.pid) + '" aria-label="Remove ' + esc(p.name) + '">×</button></li>';
   }
 
+  function pageLink() {
+    return /^https?:$/.test(location.protocol) ? (location.host + location.pathname).replace(/index\.html$/, '') : '';
+  }
+
   function viewHost() {
     var g = S.game;
     if (!g) return viewLoading('…');
@@ -729,16 +683,15 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     var withRole = players.filter(function (p) { return p.role; });
     var seenCount = withRole.filter(function (p) { return p.viewed; }).length;
     var btn = canDeal ? (dealt ? 'Re-generate roles' : 'Generate roles') : 'Need ' + plural(MIN_PLAYERS - count, 'more player');
-    var vis = H.beacon ? '<span class="dot on"></span>Visible to phones on this Wi-Fi'
-      : Net.key === null ? '<span class="dot"></span>Auto-list unavailable here — players type the code'
-      : '<span class="dot"></span>Making the room visible on this Wi-Fi…';
+    var link = pageLink();
 
     return '<main class="screen">' +
       '<div class="topbar"><div><div class="eyebrow">Controller</div><h2>' + esc(g.name) + '</h2></div>' +
         '<button class="ghost" data-act="close-room">Close room</button></div>' +
-      '<section class="panel join"><div class="eyebrow">Room code</div><div class="code">' + esc(g.code) + '</div>' +
-        '<div class="hint">Players tap <b>I\'m a player</b> and tap this room, or type the code.</div>' +
-        '<div class="vis">' + vis + '</div>' +
+      '<section class="panel join"><div class="eyebrow">How players join</div>' +
+        (link ? '<div class="url">' + esc(link) + '</div>' : '') +
+        '<div class="hint">Open this page, tap <b>I\'m a player</b>, then tap <b>' + esc(g.name) + '</b>.</div>' +
+        '<div class="vis">' + (H.peer ? '<span class="dot on"></span>Room is visible to players' : '<span class="dot"></span>Reconnecting the room…') + '</div>' +
         '<div class="keepon">Keep this screen open while players join.</div></section>' +
       '<section class="panel"><div class="panel-head"><h3>Players<span class="count">' + count + '</span></h3>' +
         (dealt ? '<button class="ghost" data-act="toggle-hide">' + (S.hideRoles ? 'Show roles' : 'Hide roles') + '</button>' : '') + '</div>' +
@@ -758,26 +711,23 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     var list = roomList();
     if (list.length) {
       return '<div class="rooms">' + list.map(function (r) {
-        return '<button class="room" data-act="join" data-room="' + esc(r.code) + '"><span class="room-main">' +
-          '<span class="room-name">' + esc(r.name) + '</span>' +
-          '<span class="room-meta">Code ' + esc(r.code) + ' · ' + plural(r.count, 'player') + ' · ' + (r.round ? 'roles dealt' : 'waiting to start') + '</span></span>' +
+        var i = r.info;
+        return '<button class="room" data-act="join" data-slot="' + r.slot + '"><span class="room-main">' +
+          '<span class="room-name">' + esc(i.name) + '</span>' +
+          '<span class="room-meta">' + plural(i.count, 'player') + ' · ' + (i.round ? 'roles dealt' : 'waiting to start') + '</span></span>' +
           '<span class="room-go">Join</span></button>';
       }).join('') + '</div>';
     }
-    if (Net.key === null) return '<div class="empty">Automatic room search isn\'t available on this network.<br>Type the code from the controller\'s screen below.</div>';
-    if (Net.key === undefined || !P.scanned) return '<div class="empty big"><div class="loader"></div>Searching this Wi-Fi for rooms…</div>';
-    return '<div class="empty big"><div class="pulse"></div>No rooms yet.<br>Ask the controller to tap <b>I\'m the controller</b>.</div>';
+    if (!P.scanned) return '<div class="empty big"><div class="loader"></div>Looking for rooms…</div>';
+    return '<div class="empty big"><div class="pulse"></div>No rooms yet.<br>A room appears here as soon as the controller creates it.</div>';
   }
 
   function viewRooms() {
     return '<main class="screen">' +
       '<div class="topbar"><div><div class="eyebrow">Player</div><h2>Hi, ' + esc(S.name) + '</h2></div>' +
         '<button class="ghost" data-act="home">Back</button></div>' +
-      '<div class="section-title">Rooms on this Wi-Fi</div>' +
+      '<div class="section-title">Tap a room to join</div>' +
       '<div id="roomlist">' + roomListHtml() + '</div>' +
-      '<section class="panel"><h3>Or enter a room code</h3>' +
-        '<div class="codebox"><input id="code" maxlength="4" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" placeholder="ABCD">' +
-        '<button data-act="join-code">Join</button></div></section>' +
     '</main>';
   }
 
@@ -799,14 +749,14 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
 
   function viewTable() {
     var d = S.data;
-    if (!d) return viewLoading('Joining room ' + S.room + '…', '<p><button class="ghost" data-act="leave">Cancel</button></p>');
+    if (!d) return viewLoading('Joining ' + (S.room ? S.room.name : 'room') + '…', '<p><button class="ghost" data-act="leave">Cancel</button></p>');
     var r = d.me.role && ROLES[d.me.role], late = d.room.round > 0;
     var main = r ? roleCard(r, d) :
       '<section class="waiting"><div class="pulse"></div>' +
         '<h3>' + (late ? 'Roles were already dealt' : 'Waiting for the controller') + '</h3>' +
         '<p>' + (late ? 'You will get a role on the next deal.' : 'Your secret role will appear here when the controller taps <b>Generate roles</b>.') + '</p></section>';
     return '<main class="screen">' +
-      '<div class="topbar"><div><div class="eyebrow">' + esc(d.room.name) + ' · ' + esc(d.room.code) + '</div><h2>' + esc(d.me.name) + '</h2></div>' +
+      '<div class="topbar"><div><div class="eyebrow">' + esc(d.room.name) + '</div><h2>' + esc(d.me.name) + '</h2></div>' +
         '<button class="ghost" data-act="leave">Leave</button></div>' +
       main +
       '<section class="panel"><div class="panel-head"><h3>At the table<span class="count">' + d.players.length + '</span></h3></div>' +
@@ -826,6 +776,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   function bannerText() {
     if (S.screen === 'host') {
       if (H.status === 'restoring') return 'Restoring your room… players will reconnect automatically.';
+      if (H.status === 'full') return 'All ' + SLOTS + ' room spots are busy right now — retrying…';
       if (H.status === 'error') return H.error + ' Retrying…';
       if (H.peer && H.peer.disconnected) return 'Connection service lost — reconnecting. Players already in still work.';
     }
@@ -866,7 +817,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     S.screen = screen; S.revealed = false;
     if (screen === 'table') {
       var last = store.get('lastState');
-      S.data = last && last.room && last.room.code === S.room ? last : null;
+      S.data = last && last.room && S.room && last.room.id === S.room.id ? last : null;
       S.round = S.data ? S.data.room.round : 0;
       P.status = 'idle';
     }
@@ -899,6 +850,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     if (document.hidden) return;
     tick();
     if (S.screen === 'table' && !P.room) roomConnect();
+    if (S.screen === 'rooms') scanTick();
     if (S.screen === 'host') requestWake();
   });
 
@@ -917,8 +869,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
       if (!takeName()) return;
       S.mode = 'player'; S.room = null; S.game = null; saveAll(); go('rooms');
     },
-    join: function (el) { joinRoom(el.getAttribute('data-room')); },
-    'join-code': function () { var i = document.getElementById('code'); joinRoom(i ? i.value : ''); },
+    join: function (el) { joinRoom(Number(el.getAttribute('data-slot'))); },
     deal: function () {
       var g = S.game;
       if (!g || g.players.length < MIN_PLAYERS) return;
@@ -939,9 +890,9 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     },
     'close-room': function () {
       if (!confirm('Close this room for everyone?')) return;
-      Object.keys(H.conns).forEach(function (pid) { send(H.conns[pid], { t: 'closed' }); });
-      var peers = [H.peer, H.beacon]; H.peer = null; H.beacon = null;
-      setTimeout(function () { peers.forEach(function (p) { try { if (p) p.destroy(); } catch (e) {} }); }, 500);
+      H.all.forEach(function (c) { if (c._pid) send(c, { t: 'closed' }); });
+      var peer = H.peer; H.peer = null;
+      setTimeout(function () { try { if (peer) peer.destroy(); } catch (e) {} }, 500);
       S.game = null; S.mode = null; saveAll(); go('home');
     },
     'new-room': function () { hostStop(); hostStart(); },
@@ -970,9 +921,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
     if (fn) fn(el);
   });
   app.addEventListener('keydown', function (e) {
-    var id = e.target.id;
-    if (id === 'name' && e.key === 'Enter') e.target.blur();
-    if (id === 'code' && e.key === 'Enter') ACTIONS['join-code']();
+    if (e.target.id === 'name' && e.key === 'Enter') e.target.blur();
     if (e.target.getAttribute && e.target.getAttribute('data-act') === 'reveal' && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault(); ACTIONS.reveal(e.target);
     }
@@ -982,9 +931,7 @@ body.busy .primary,body.busy .choice,body.busy .room{opacity:.6;pointer-events:n
   if (typeof Peer === 'undefined' || !(window.RTCPeerConnection || window.webkitRTCPeerConnection)) {
     S.screen = 'unsupported'; render(); return;
   }
-  netKey = detectNetworkKey().then(function (k) { Net.key = k; render(); return k; });
-
-  if (S.mode === 'host' && S.game && S.game.code) { H.status = 'restoring'; go('host'); hostOpen(false); }
+  if (S.mode === 'host' && S.game) { H.status = 'restoring'; go('host'); hostOpen(false); }
   else if (S.mode === 'player' && S.room) go('table');
   else if (S.mode === 'player' && S.name) go('rooms');
   else go('home');
